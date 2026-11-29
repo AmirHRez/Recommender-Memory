@@ -2,6 +2,7 @@
 User-item graph: finds the raw neighbors N(u) of a user, with the edge features
 that the curation rules (next stage) use to pick the top-k.
 """
+# TODO: Add co-engagement
 
 import math
 from collections import defaultdict
@@ -44,6 +45,13 @@ class UserItemGraph:
         for user_id, items in self.items_by_user.items():
             for item_id in items:
                 self.users_by_item[item_id].append(user_id)
+
+    def add_interaction(self, user_id: int, item_id: int):
+        """Add a new user-item edge (for live use, after the graph was built)."""
+        items = self.items_by_user.setdefault(user_id, [])
+        if item_id not in items:
+            items.append(item_id)
+            self.users_by_item[item_id].append(user_id)
 
     def get_user_items(self, user_id: int) -> list[int]:
         return self.items_by_user.get(user_id, [])

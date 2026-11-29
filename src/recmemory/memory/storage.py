@@ -1,7 +1,9 @@
 import ast
+import html
 import json
 import logging
 import os
+import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -9,8 +11,8 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
-def _clean(text) -> str:
-    """Turn None / NaN / 'nan' / 'n/a' into an empty string"""
+def clean_text(text) -> str:
+    """Normalize text from metadata: None / NaN / 'nan' / 'n/a' -> "", unwrap stringified lists, strip HTML"""
     if text is None or (isinstance(text, float) and text != text):
         return ""
     text = str(text).strip()
@@ -22,19 +24,22 @@ def _clean(text) -> str:
                 text = " ".join(str(p).strip() for p in parsed if p).strip()
         except (ValueError, SyntaxError):
             pass
+    # Descriptions contain HTML like <span class="h1"><strong>..</strong></span> and &amp;
+    text = re.sub(r"</?[a-zA-Z][^>]*>", " ", text)
+    text = " ".join(html.unescape(text).split())
     return "" if text.lower() in ("nan", "n/a") else text
 
 
 def default_item_description(item_id: int, meta: dict, max_chars: int = 300) -> str:
     """Build an item's initial memory from metadata: '<title>. <description>'"""
-    title = _clean(meta.get("title")) or f"Item-{item_id}"
+    title = clean_text(meta.get("title")) or f"Item-{item_id}"
     desc = meta.get("description", "")
 
     # Description may be a list (e.g. reviews): take the first usable entry
     if isinstance(desc, list):
-        desc = next((c for c in map(_clean, desc) if c), "")
+        desc = next((c for c in map(clean_text, desc) if c), "")
 
-    desc = _clean(desc)[:max_chars]
+    desc = clean_text(desc)[:max_chars]
     return f"{title}. {desc}" if desc else title
 
 

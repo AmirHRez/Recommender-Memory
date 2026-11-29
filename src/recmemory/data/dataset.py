@@ -4,15 +4,23 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from recmemory.memory.storage import clean_text
+
 logger = logging.getLogger(__name__)
 
 
 class RecDataset:
     """
-    Interaction dataset
+    Interaction dataset with a leave-one-out split.
 
-    Users with < 3 interactions are skipped
+    For every user with >= 3 interactions (sorted by time):
+        last item           -> test target
+        second-to-last item -> valid target
+        everything before   -> train
+
+    Users with < 3 interactions are skipped (they appear in no split).
     Expected TSV columns: user_id, item_id, timestamp
+    (RecDataset.from_interactions builds one from your own data, with nothing held out.)
     """
 
     def __init__(
@@ -30,7 +38,9 @@ class RecDataset:
         # {user_id: [candidate item ids]} for the test split (from the InstructRec pkl)
         self.candidates: dict[int, list[int]] = {}
 
-        df = pd.read_csv(data_path, sep="\t")
+        self._setup(pd.read_csv(data_path, sep="\t"))
+
+    def _setup(self, df: pd.DataFrame, holdout: bool = True):
         # Sort once; pos_from_end == 0 is the most recent interaction of each user
         df = df.sort_values(["user_id", "timestamp"], kind="stable")
         df["pos_from_end"] = df.groupby("user_id").cumcount(ascending=False)
@@ -41,12 +51,42 @@ class RecDataset:
 
         # Every item each user has interacted with (used to avoid false negatives)
         self.user_positives = {
-            int(u): {int(i) for i in items}
+            int(u): set(int(i) for i in items)
             for u, items in df.groupby("user_id")["item_id"].apply(list).items()
         }
 
-        self._split(df)
+        self._split(df, holdout)
         self._candidate_cache = {}
+
+    @classmethod
+    def from_interactions(
+        cls,
+        user_items: dict[int, list[int]],
+        item_metadata: dict[int, dict] | None = None,
+        instructions: dict[int, str] | None = None,
+        seed: int = 42,
+    ) -> "RecDataset":
+        """
+        Build a dataset from your own data, for real use rather than evaluation:
+        user_items = {user_id: [item ids, oldest first]}. Nothing is held out, so the whole
+        history of every user is visible (there is no valid/test split).
+        """
+        rows = [
+            (u, i, pos)
+            for u, items in user_items.items()
+            for pos, i in enumerate(items)
+        ]
+        ds = cls.__new__(cls)
+        ds.data_path = None
+        ds.rng = np.random.default_rng(seed)
+        ds.item_metadata = item_metadata or {}
+        ds.instructions = dict(instructions or {})
+        ds.candidates = {}
+        ds._setup(
+            pd.DataFrame(rows, columns=["user_id", "item_id", "timestamp"]),
+            holdout=False,
+        )
+        return ds
 
     @classmethod
     def from_dir(cls, data_dir: Path, seed: int = 42) -> "RecDataset":
@@ -104,10 +144,25 @@ class RecDataset:
                 missing[0],
             )
 
+    def get_title(self, item_id: int) -> str:
+        return (
+            clean_text(self.item_metadata.get(item_id, {}).get("title"))
+            or f"Item-{item_id}"
+        )
+
     def get_instruction(self, user_id: int) -> str:
         return self.instructions.get(user_id, "")
 
-    def _split(self, df: pd.DataFrame):
+    def _split(self, df: pd.DataFrame, holdout: bool = True):
+        if not holdout:  # everything is training data
+            self.train_df = df[["user_id", "item_id", "timestamp"]]
+            self.train_data = {
+                int(u): [int(i) for i in items]
+                for u, items in df.groupby("user_id")["item_id"].apply(list).items()
+            }
+            self.valid_data, self.test_data = {}, {}
+            return
+
         n_per_user = df.groupby("user_id")["item_id"].transform("size")
         df = df[n_per_user >= 3]
 

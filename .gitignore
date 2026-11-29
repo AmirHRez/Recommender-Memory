@@ -8,5 +8,11 @@ wheels/
 
 # Virtual environments
 .venv
-/data/
-scripts/
+
+# Project files
+data/
+.pytest_cache/
+test*
+runs/
+
+.env
